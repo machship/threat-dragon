@@ -193,6 +193,7 @@
     "terser@<4.8.2": "4.8.2",
     "http-proxy-middleware": "2.0.11",
     "glob@>=13.0.5 <=14.0.5": "14.0.6",
+    "basic-ftp": "6.2.4",
     "@vue/compiler-core": ">=3.5.42",
     "@vue/compiler-dom": ">=3.5.42",
     "@vue/compiler-ssr": ">=3.5.42",
