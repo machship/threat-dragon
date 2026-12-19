@@ -44,9 +44,6 @@ jobs:
       push-image: true
       generate-sbom: true
       use-qemu: true
-    secrets:
-      dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
-      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
   heroku_deploy:
     name: Upload to Heroku

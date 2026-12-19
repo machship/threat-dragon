@@ -378,12 +378,10 @@ jobs:
     uses: ./.github/workflows/docker-build.yaml
     with:
       image-tags: threatdragon/owasp-threat-dragon:${{ github.ref_name }},threatdragon/owasp-threat-dragon:stable
-      push-image: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # Build and SBOM only: threatdragon/* on Docker Hub is OWASP's account, not MachShip's.
+      push-image: false
       generate-sbom: true
       use-qemu: true
-    secrets:
-      dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
-      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
   sbom_combiner:
     name: SBOM combiner
