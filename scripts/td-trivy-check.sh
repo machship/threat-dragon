@@ -8,20 +8,25 @@ skip_files="/app/docs/configure/bitbucket.html,/app/docs/assets/search.json"
 
 # shellcheck source=scripts/td-repo-root.sh
 . "$script_dir/td-repo-root.sh"
+# shellcheck source=scripts/td-container-engine.sh
+. "$script_dir/td-container-engine.sh"
 
 usage() {
     cat <<'EOF'
 Usage: td-trivy-check.sh [options]
 
-Build the local Threat Dragon Docker image for linux/amd64 and scan it with
+Build the local Threat Dragon container image for linux/amd64 and scan it with
 Trivy using the same ignore file and skip-files list used in CI.
+
+The container engine is docker by default, or podman when docker is absent;
+set TD_CONTAINER_ENGINE to force one (e.g. TD_CONTAINER_ENGINE=podman).
 
 Options:
   --repo-dir PATH      Threat Dragon checkout. Defaults to TD_REPO_DIR,
                        the current git checkout, or the current directory.
   --image NAME         Local image tag to build and scan.
                        Defaults to TD_TRIVY_IMAGE or threat-dragon:trivy-check.
-  --trivy-image NAME   Trivy Docker image to run.
+  --trivy-image NAME   Trivy container image to run.
                        Defaults to TRIVY_IMAGE or aquasec/trivy:latest.
   --skip-build         Scan the existing local image without building first.
   -h, --help          Show this help.
@@ -105,31 +110,33 @@ done
 td_require_repo_root "$script_name"
 
 need_command git
-need_command docker
 
-docker info >/dev/null 2>&1 || die "docker is not running or is not accessible"
+engine="$(td_container_engine)" \
+    || die "no usable container engine found: set TD_CONTAINER_ENGINE, or install and start docker or podman"
 
 repo_dir="$(resolve_repo_dir)"
 validate_repo "$repo_dir"
 
 if [ "$skip_build" != "true" ]; then
-    echo "Building $target_image from $repo_dir"
+    echo "Building $target_image from $repo_dir with $engine"
     (
         cd "$repo_dir" || exit 2
-        docker build --platform linux/amd64 -t "$target_image" .
-    ) || die "docker build failed"
+        "$engine" build --platform linux/amd64 -t "$target_image" .
+    ) || die "$engine build failed"
 fi
 
-docker image inspect "$target_image" >/dev/null 2>&1 || die "docker image not found: $target_image"
+"$engine" image inspect "$target_image" >/dev/null 2>&1 || die "image not found: $target_image"
 
+# Stream the image into Trivy as a tarball rather than mounting a daemon
+# socket, so the scan works the same on docker and on daemonless podman.
 echo "Scanning $target_image with $trivy_image"
-docker run \
+"$engine" save "$target_image" | "$engine" run \
     --rm \
-    -v /var/run/docker.sock:/var/run/docker.sock \
+    -i \
     -v "$repo_dir/.github/workflows/.trivyignore:/workspace/.trivyignore:ro" \
     "$trivy_image" \
     image \
     --exit-code 1 \
     --ignorefile /workspace/.trivyignore \
     --skip-files "$skip_files" \
-    "$target_image"
+    --input /dev/stdin
