@@ -22,11 +22,14 @@ include_checks_set="false"
 exclude_checks_set="false"
 failures=""
 checks_run=""
-docker_built="false"
+engine=""
+image_built="false"
 site_dependencies_installed="false"
 
 # shellcheck source=scripts/td-repo-root.sh
 . "$script_dir/td-repo-root.sh"
+# shellcheck source=scripts/td-container-engine.sh
+. "$script_dir/td-container-engine.sh"
 
 # Do not use set -e; every included check should run and be reported.
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -44,27 +47,34 @@ usage() {
 Usage: $script_name [--help] [--include-checks checks] [--exclude-checks checks]
 
 Run local checks that emulate the PR workflow using npm commands for Node
-tooling and Docker for non-npm tooling.
+tooling and a container engine (docker or podman) for non-npm tooling.
+
+The container engine is docker by default, or podman when docker is absent;
+set TD_CONTAINER_ENGINE to force one (e.g. TD_CONTAINER_ENGINE=podman).
 
 Options:
   --include-checks  Comma-separated allow-list of checks to run
   --exclude-checks  Comma-separated deny-list of checks to skip
 
 Environment overrides:
+  TD_CONTAINER_ENGINE
+      Container engine for the container-based checks (docker or podman).
+      Default: docker when available, otherwise podman.
+
   TD_PR_IMAGE
-      Docker image tag built and scanned by the Docker checks.
+      Image tag built and scanned by the container checks.
       Default: $image_name
 
   LYCHEE_IMAGE
-      Lychee Docker image.
+      Lychee container image.
       Default: $lychee_image
 
   SPELLCHECK_IMAGE
-      Spellcheck Docker image.
+      Spellcheck container image.
       Default: $spellcheck_image
 
   ZAP_IMAGE
-      ZAP Docker image.
+      ZAP container image.
       Default: $zap_image
 
   TD_E2E_CONFIG
@@ -150,10 +160,10 @@ rerun_command() {
             echo "npx --yes markdownlint-cli2@latest --config .markdownlint.yaml 'docs/*.md' 'docs/**/*.md' 'td.vue/*.md' 'td.server/*.md' '*.md'"
             ;;
         link_check)
-            echo "docker run --rm -v \"\$PWD:/input\" -w /input $lychee_image --verbose --no-progress --max-retries 1 --retry-wait-time 10 --cache 'docs/**/*.md' 'docs/*.md' '*.md'"
+            echo "${engine:-docker} run --rm -v \"\$PWD:/input\" -w /input $lychee_image --verbose --no-progress --max-retries 1 --retry-wait-time 10 --cache 'docs/**/*.md' 'docs/*.md' '*.md'"
             ;;
         spell_check)
-            echo "docker run --rm -v \"\$PWD:/github/workspace\" -w /github/workspace -e INPUT_CONFIG_PATH=.spellcheck.yaml $spellcheck_image"
+            echo "${engine:-docker} run --rm -v \"\$PWD:/github/workspace\" -w /github/workspace -e INPUT_CONFIG_PATH=.spellcheck.yaml $spellcheck_image"
             ;;
         server_unit_tests)
             echo "$script_name --include-checks server_unit_tests"
@@ -174,7 +184,7 @@ rerun_command() {
             echo "$script_name --include-checks zap_scan"
             ;;
         docker_build)
-            echo "docker build --platform linux/amd64 -t $image_name ."
+            echo "${engine:-docker} build --platform linux/amd64 -t $image_name ."
             ;;
         trivy_scan)
             echo "scripts/td-trivy-check.sh --image $image_name"
@@ -337,9 +347,10 @@ checks_to_csv() {
     echo "$csv_checks"
 }
 
-need_docker() {
-    command -v docker >/dev/null 2>&1 || die "required command not found: docker"
-    docker info >/dev/null 2>&1 || die "docker is not running or is not accessible"
+need_container_engine() {
+    [ -n "$engine" ] && return 0
+    engine="$(td_container_engine)" \
+        || die "no usable container engine found: set TD_CONTAINER_ENGINE, or install and start docker or podman"
 }
 
 install_dependencies() {
@@ -461,9 +472,9 @@ markdown_lint() {
 }
 
 link_check() {
-    need_docker || return
+    need_container_engine || return
 
-    docker run --rm \
+    "$engine" run --rm \
         -v "$PWD:/input" \
         -w /input \
         "$lychee_image" \
@@ -478,9 +489,9 @@ link_check() {
 }
 
 spell_check() {
-    need_docker || return
+    need_container_engine || return
 
-    docker run --rm \
+    "$engine" run --rm \
         -v "$PWD:/github/workspace" \
         -w /github/workspace \
         -e INPUT_CONFIG_PATH=.spellcheck.yaml \
@@ -559,7 +570,7 @@ e2e_tests() {
 }
 
 zap_scan() {
-    need_docker || return
+    need_container_engine || return
 
     install_dependencies &&
         npm run build:vue &&
@@ -578,7 +589,7 @@ zap_scan() {
     fi
 
     if [ "$status" -eq 0 ]; then
-        docker run --rm \
+        "$engine" run --rm \
             --add-host host.docker.internal:host-gateway \
             -v "$PWD/.github/workflows:/zap/wrk/workflows:ro" \
             "$zap_image" \
@@ -595,16 +606,16 @@ zap_scan() {
 }
 
 docker_build() {
-    need_docker || return
+    need_container_engine || return
 
-    docker build --platform linux/amd64 -t "$image_name" . &&
-        docker_built="true"
+    "$engine" build --platform linux/amd64 -t "$image_name" . &&
+        image_built="true"
 }
 
 trivy_scan() {
-    need_docker || return
+    need_container_engine || return
 
-    if [ "$docker_built" = "true" ]; then
+    if [ "$image_built" = "true" ]; then
         scripts/td-trivy-check.sh --image "$image_name" --skip-build
     else
         scripts/td-trivy-check.sh --image "$image_name"

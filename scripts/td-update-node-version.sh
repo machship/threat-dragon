@@ -7,6 +7,8 @@ minimum_release_age_seconds=$((minimum_release_age_days * 24 * 60 * 60))
 
 # shellcheck source=scripts/td-repo-root.sh
 . "$script_dir/td-repo-root.sh"
+# shellcheck source=scripts/td-container-engine.sh
+. "$script_dir/td-container-engine.sh"
 
 usage() {
     cat <<'EOF'
@@ -164,10 +166,22 @@ rewrite_dockerfile() {
 node_image_digest() {
     full_version="$1"
     image_ref="docker.io/library/node:${full_version}-alpine"
-    image_digest="$(
-        docker buildx imagetools inspect "$image_ref" \
-            | awk '$1 == "Digest:" { print $2; exit }'
-    )" || die "unable to inspect Node image: $image_ref"
+
+    if [ "$engine" = "docker" ]; then
+        # buildx reports the tag's manifest-list (index) digest directly.
+        image_digest="$(
+            docker buildx imagetools inspect "$image_ref" \
+                | awk '$1 == "Digest:" { print $2; exit }'
+        )" || die "unable to inspect Node image: $image_ref"
+    else
+        # podman is daemonless and has no buildx. skopeo --raw returns the
+        # registry's raw manifest list, whose sha256 is the index digest.
+        image_digest="sha256:$(
+            skopeo inspect --raw "docker://$image_ref" \
+                | openssl dgst -sha256 \
+                | awk '{ print $NF }'
+        )" || die "unable to inspect Node image: $image_ref"
+    fi
 
     echo "$image_digest" | grep -Eq '^sha256:[0-9a-f]{64}$' \
         || die "unable to resolve a manifest-list digest for $image_ref"
@@ -268,10 +282,20 @@ need_command sed
 need_command find
 need_command sort
 need_command date
-need_command docker
 
 date -u -d '1970-01-01 00:00:00 UTC' +%s >/dev/null 2>&1 || die "date must support -d"
-docker buildx version >/dev/null 2>&1 || die "Docker Buildx is required"
+
+engine="$(td_container_engine)" \
+    || die "no usable container engine found: set TD_CONTAINER_ENGINE, or install and start docker or podman"
+
+# Resolving the base image's manifest-list digest needs buildx on docker, or
+# skopeo (plus openssl) on daemonless podman.
+if [ "$engine" = "docker" ]; then
+    docker buildx version >/dev/null 2>&1 || die "Docker Buildx is required"
+else
+    need_command skopeo
+    need_command openssl
+fi
 
 td_require_repo_root "$script_name"
 repo_dir="$(resolve_repo_dir)"
